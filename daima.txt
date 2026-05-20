@@ -1,0 +1,204 @@
+# ==============================================================================
+# 第一部分：环境准备与数据清洗 (Data Preparation & Cleaning)
+# ==============================================================================
+
+# 加载必要的宏包
+library(readxl)
+library(bootnet)
+library(qgraph)
+library(networktools)
+library(dplyr)
+library(ggplot2)
+
+# 1. 导入数据 (请将这里替换为你电脑里真实的 Excel 路径)
+raw_data <- read_excel("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\你的数据文件名.xlsx")
+
+# 2. 提取所需的 45 个变量列
+# 焦虑(20:58), 父亲依恋(115:117), 母亲依恋(119:121)
+df_net_raw <- raw_data[, c(20:58, 115:117, 119:121)]
+
+# 3. 终极防报错清洗：剔除所有包含缺失值 (NA) 的被试行
+df_net <- na.omit(df_net_raw)
+print(paste("清洗缺失值后，有效样本量为：", nrow(df_net)))
+
+# 4. 节点重命名与社区划分
+node_names <- c(
+  paste0("M", 1:39),                         # MASC 焦虑症状
+  "F_Trust", "F_Comm", "F_Alien",            # 父亲依恋
+  "M_Trust", "M_Comm", "M_Alien"             # 母亲依恋
+)
+colnames(df_net) <- node_names
+
+net_groups <- list(
+  Anxiety = 1:39,              
+  Father_Attachment = 40:42,   
+  Mother_Attachment = 43:45    
+)
+
+
+# ==============================================================================
+# 第二部分：网络估算与结构图 (Network Estimation & Main Plot)
+# ==============================================================================
+
+# 1. 构建高斯图模型 (GGM)
+# 使用 spearman 规避极端值报错，tuning 设为 0.25 防止网络过度稀疏
+network_fit <- estimateNetwork(df_net, 
+                               default = "EBICglasso", 
+                               corMethod = "spearman", 
+                               corArgs = list(use = "pairwise.complete.obs"),
+                               tuning = 0.0)
+
+# 2. 绘制并导出主网络图
+pdf("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\Network_Main_Plot.pdf", width = 10, height = 8)
+plot(network_fit, 
+     layout = "spring",            
+     groups = net_groups,          
+     color = c("#FFB3B3", "#B3D9FF", "#B3FFB3"), 
+     vsize = 6,                    
+     label.cex = 0.8,              
+     theme = "colorblind",         
+     legend.cex = 0.45,
+     title = "Network of Anxiety and Parental Attachment")
+dev.off()
+
+
+# ==============================================================================
+# 第三部分：中心性与桥接指标 (Centrality & Bridge Analysis)
+# ==============================================================================
+
+# 1. 节点中心性 4合1图
+pdf("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\Centrality_Plot.pdf", width = 12, height = 8)
+centralityPlot(network_fit, 
+               include = c("Closeness", "Betweenness", "Strength", "ExpectedInfluence"),
+               orderBy = "ExpectedInfluence", 
+               scale = "z-scores")
+dev.off()
+
+# 2. 手工绘制桥接预期影响力图 (规避 networktools 画图 Bug)
+bridge_results <- bridge(network_fit$graph, communities = net_groups)
+bridge_data <- bridge_results$`Bridge Expected Influence (1-step)`
+
+bridge_df <- data.frame(Node = names(bridge_data), Value = as.numeric(bridge_data))
+bridge_df <- bridge_df[order(bridge_df$Value), ]
+bridge_df$Node <- factor(bridge_df$Node, levels = bridge_df$Node)
+
+plot_bridge <- ggplot(bridge_df, aes(x = Value, y = Node)) +
+  geom_segment(aes(x = 0, xend = Value, y = Node, yend = Node), color = "gray60") +
+  geom_point(color = "darkred", size = 3) + 
+  theme_bw() +
+  labs(x = "Bridge Expected Influence (1-step)", y = "Nodes", title = "Bridge Expected Influence") +
+  theme(axis.text.y = element_text(size = 7))
+
+pdf("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\Bridge_Plot.pdf", width = 8, height = 10)
+print(plot_bridge)
+dev.off()
+
+
+# ==============================================================================
+# 第四部分：网络稳定性评估 (Bootstrapping & Stability)
+# ==============================================================================
+
+# 1. 非参数自举法：验证边缘权重与预期影响力的显著性差异
+# 注意：明确指定计算 ExpectedInfluence
+boot_edges <- bootnet(network_fit, 
+                      nBoots = 1000, 
+                      nCores = 4, 
+                      statistics = c("edge", "ExpectedInfluence"))
+
+# 2. 个案剔除自举法：评估稳定性 (防弹版：单核运行，锁定最少保留 50% 样本)
+n_total <- nrow(df_net)
+retain_seq <- round(seq(n_total * 0.5, n_total, length.out = 6))
+
+boot_case <- bootnet(network_fit, 
+                     nBoots = 1000, 
+                     nCores = 1, # 强制单核运行，防止多核内存拥堵导致崩溃
+                     type = "case", 
+                     statistics = c("ExpectedInfluence"),
+                     nPersons = retain_seq)
+
+
+
+
+
+# 3. 导出显著性差异黑白矩阵图
+pdf("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\Difference_Matrix_Plot.pdf", width = 10, height = 10)
+plot(boot_edges, "ExpectedInfluence", plot = "difference")
+dev.off()
+
+# 4. 导出稳定性图并打印 CS 系数
+pdf("D:\\日常办公\\支撑性工作\\论文\\26论文\\data\\Stability_Plot.pdf", width = 8, height = 6)
+plot(boot_case, statistics = "ExpectedInfluence")
+dev.off()
+
+print("------- 预期影响力 CS 系数 (CS-coefficient) -------")
+corStability(boot_case)
+
+
+
+##计算权重
+
+
+# 1. 提取底层网络权重矩阵
+weight_mat <- network_fit$graph
+
+# 2. 提取矩阵的上三角部分（因为网络是无向的，A到B和B到A是一样的，避免重复提取）
+edges_idx <- which(upper.tri(weight_mat), arr.ind = TRUE)
+
+# 3. 整理成一个干净的数据框
+all_edges <- data.frame(
+  Node1 = rownames(weight_mat)[edges_idx[, 1]],
+  Node2 = colnames(weight_mat)[edges_idx[, 2]],
+  Weight = weight_mat[edges_idx]
+)
+
+# 4. 剔除掉权重为 0 的边（即没有连线的）
+all_edges <- all_edges[all_edges$Weight != 0, ]
+
+# 5. 按照权重的“绝对值”从大到小排序
+# 加上绝对值是因为极强的负相关（比如 -0.60）同样是非常重要的发现！
+sorted_edges <- all_edges[order(-abs(all_edges$Weight)), ]
+
+# 6. 去除行号，让表格更美观
+rownames(sorted_edges) <- NULL
+
+# 7. 打印全网最强的前 10 条边！
+print("------- 全网最强的 Top 10 连接 -------")
+print(head(sorted_edges, 10))
+
+
+
+##计算父母依恋节点连接数
+
+
+# 1. 提取完整的网络底层权重矩阵
+adj_matrix <- network_fit$graph
+
+# 2. 明确你的父母依恋节点名称
+attachment_nodes <- c("F_Trust", "F_Comm", "F_Alien", "M_Trust", "M_Comm", "M_Alien")
+
+# 3. 自动识别焦虑节点名称 (排除掉依恋节点，剩下的自然全是焦虑节点)
+all_nodes <- colnames(adj_matrix)
+anxiety_nodes <- setdiff(all_nodes, attachment_nodes)
+
+# 4. 提取“跨社区”子矩阵 (行是依恋节点，列是焦虑节点)
+cross_matrix <- adj_matrix[attachment_nodes, anxiety_nodes]
+
+# 5. 计算每个依恋节点向焦虑节点发射了多少条非零连线
+# cross_matrix != 0 会把有连线的变成 1，没连线的变成 0
+# rowSums 会把每一行的值加起来
+cross_edges_count <- rowSums(cross_matrix != 0)
+
+# 6. 将连线数量从大到小排序
+sorted_cross_edges <- sort(cross_edges_count, decreasing = TRUE)
+
+# 7. 打印排行榜！
+print("------- 父母依恋节点与【焦虑症状】的连线数量排行榜 -------")
+print(sorted_cross_edges)
+
+
+
+
+
+
+
+
